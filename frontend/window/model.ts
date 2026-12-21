@@ -41,7 +41,7 @@ export interface Source {
 }
 
 export interface State {
-    prefs: { theme: "light" | "dark"; showInfo: boolean; /** Achievements go on the games' pages once RetroAchievements is signed in to. */ achievements: boolean; /** Characters of a description shown on a game's page, 0 for all of it. */ descLimit: number; opened: boolean };
+    prefs: { theme: "light" | "dark"; showInfo: boolean; /** Achievements go on the games' pages once RetroAchievements is signed in to. */ achievements: boolean; bestVideo: boolean; checkUpdates: boolean; autoUpdate: boolean; /** Characters of a description shown on a game's page, 0 for all of it. */ descLimit: number; opened: boolean };
     /** Every source, in the user's order. */
     sources: Source[];
 }
@@ -174,7 +174,27 @@ export function readState(value: unknown): State {
     }
     const p = v.prefs ?? {};
     const limit = typeof p.desc_limit === "number" && p.desc_limit >= 0 ? Math.floor(p.desc_limit) : 360;
-    return { prefs: { theme: p.theme === "light" ? "light" : "dark", showInfo: p.show_info !== false, achievements: p.achievements !== false, descLimit: limit, opened: p.opened === true }, sources };
+    return { prefs: { theme: p.theme === "light" ? "light" : "dark", showInfo: p.show_info !== false, achievements: p.achievements !== false, bestVideo: p.best_video !== false, checkUpdates: p.check_updates !== false, autoUpdate: p.auto_update !== false, descLimit: limit, opened: p.opened === true }, sources };
+}
+
+/** "available" can be installed now; "ready" is already on disk and starts with Steam's next launch. */
+export interface Update {
+    current: string;
+    latest?: string;
+    state: "none" | "available" | "ready";
+    auto: boolean;
+    failed: boolean;
+}
+
+export function readUpdate(value: unknown): Update {
+    const v = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+    return {
+        current: typeof v.current === "string" ? v.current : "",
+        latest: typeof v.latest === "string" ? v.latest : undefined,
+        state: v.state === "available" || v.state === "ready" ? v.state : "none",
+        auto: v.auto === true,
+        failed: v.failed === true,
+    };
 }
 
 /** Games that still want a match. */

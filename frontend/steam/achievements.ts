@@ -100,7 +100,8 @@ export function answerFor(key: unknown): (() => unknown) | undefined {
     if (!Array.isArray(key) || key[0] !== "achievements" || !isShortcut(key[1])) return undefined;
     const appid = key[1];
     const items = () => held.get(unsigned(appid)) ?? [];
-    if (key[2] === "schema") return () => schemaOf(appid, items());
+    // Renamed to schema_v2 in the December 2026 client, same payload.
+    if (key[2] === "schema" || key[2] === "schema_v2") return () => schemaOf(appid, items());
     if (key[2] === "globalpercentages") return () => percentagesOf(items());
     if (key[2] === "user_achievements" && typeof key[3] === "string") {
         const steamid = key[3];
@@ -203,21 +204,29 @@ function fillStore(store: any, appid: number): void {
 }
 
 let fullStore: any;
+let storeHooked = false;
 
 /** Steam's older achievements store answers a non-Steam game from here and never asks the client for it. */
 function hookStore(): boolean {
-    if (fullStore) return true;
-    const store = resolveOnce<any>(
+    if (storeHooked) return true;
+    // ESM builds only export the class, not the instance, so accept either.
+    const hit = resolveOnce<any>(
         "achievements store",
-        (v: any) => !!v && typeof v === "object" && typeof v.LoadMyAchievements === "function" && typeof v.GetMyAchievements === "function" && !!v.m_mapMyAchievements && !!v.m_mapGlobalAchievements,
+        (v: any) => {
+            const owner = typeof v === "function" ? v.prototype : v;
+            if (!owner || typeof owner !== "object" || typeof owner.LoadMyAchievements !== "function" || typeof owner.GetMyAchievements !== "function") return false;
+            return typeof v === "function" || (!!v.m_mapMyAchievements && !!v.m_mapGlobalAchievements);
+        },
         (source) => source.includes("LoadMyAchievements"),
     );
-    const proto = store && Object.getPrototypeOf(store);
+    const proto = typeof hit === "function" ? hit.prototype : hit && Object.getPrototypeOf(hit);
     if (!proto || typeof proto.LoadMyAchievements !== "function") return false;
     if (!proto.__jm_achievements) {
         const load = proto.LoadMyAchievements;
         proto.LoadMyAchievements = function (this: any, appid: unknown): unknown {
             try {
+                // Pick up the instance on first use when all we found was the class.
+                fullStore ??= this;
                 if (isShortcut(appid)) {
                     fillStore(this, appid);
                     this.m_mapInflightMyAchievementsRequests?.delete?.(appid);
@@ -230,7 +239,8 @@ function hookStore(): boolean {
         };
         proto.__jm_achievements = true;
     }
-    fullStore = store;
+    if (typeof hit !== "function") fullStore = hit;
+    storeHooked = true;
     return true;
 }
 

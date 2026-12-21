@@ -3,7 +3,7 @@ local files = require("files")
 
 local M = {}
 
-local PREFS = { theme = "dark", source_order = "", off = {}, media_off = {}, parts_off = {}, show_info = true, achievements = true, desc_limit = 360, opened = false }
+local PREFS = { theme = "dark", source_order = "", off = {}, media_off = {}, parts_off = {}, show_info = true, achievements = true, best_video = true, check_updates = true, auto_update = true, desc_limit = 360, opened = false }
 
 local prefs, games
 

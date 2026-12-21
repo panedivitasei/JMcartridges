@@ -8,6 +8,7 @@ local media = require("media")
 local paths = require("paths")
 local sources = require("sources")
 local state = require("state")
+local update = require("update")
 
 local M = {}
 
@@ -54,7 +55,7 @@ method("JmState", function()
     list[#list + 1] = { id = id, on = sources.on(id), signed = sources.signed(id), needs = sources.get(id).needs, matchable = sources.MATCHABLE[id] == true, media = media.wanted(id), parts = parts }
   end
   local prefs = state.prefs()
-  return { prefs = { theme = prefs.theme, show_info = prefs.show_info, achievements = prefs.achievements, desc_limit = prefs.desc_limit, opened = prefs.opened }, sources = list }
+  return { prefs = { theme = prefs.theme, show_info = prefs.show_info, achievements = prefs.achievements, best_video = prefs.best_video, check_updates = prefs.check_updates, auto_update = prefs.auto_update, desc_limit = prefs.desc_limit, opened = prefs.opened }, sources = list }
 end)
 
 method("JmSetPrefs", function(d)
@@ -109,6 +110,10 @@ method("JmAllMedia", function() return { games = media.all_kept() } end)
 
 method("JmAchievements", function(d) return achievements.get(d.appid, d.name) end)
 method("JmAllAchievements", function() return { games = achievements.all_kept() } end)
+
+method("JmUpdate", function() return update.state() end)
+method("JmUpdateCheck", function() return update.check() end)
+method("JmUpdateInstall", function() return update.install() end)
 
 method("JmLog", function(d) log.line(tostring(d.tag or "window"):sub(1, 20), tostring(d.message or ""):sub(1, 500)) end)
 

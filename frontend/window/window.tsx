@@ -3,11 +3,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AddGame } from "./addgame.tsx";
 import { GameEditor } from "./editor.tsx";
 import type { Host, Progress } from "./host.ts";
-import { countsOf, visibleRows, type ListFilter, type Row, type State, type Status } from "./model.ts";
+import { countsOf, visibleRows, type ListFilter, type Row, type State, type Status, type Update } from "./model.ts";
 import { Options } from "./options.tsx";
 import { Sources } from "./sources.tsx";
 import { TEXT } from "./text.ts";
 import { JM_CSS } from "./theme.ts";
+import { UpdateButton } from "./update.tsx";
 import { Button, Card, Chip, Segments, TextInput } from "./widgets.tsx";
 
 const STATUS_TEXT: Record<Status, string> = {
@@ -35,6 +36,7 @@ export function JmWindow({ host, startAppid }: { host: Host; startAppid?: number
     const [running, setRunning] = useState(false);
     const [runFailed, setRunFailed] = useState(false);
     const [options, setOptions] = useState(false);
+    const [update, setUpdate] = useState<Update | undefined>();
     const [sources, setSources] = useState(false);
     const [thumbs, setThumbs] = useState<Record<number, string | null>>({});
     const [artTick, setArtTick] = useState(0);
@@ -99,6 +101,15 @@ export function JmWindow({ host, startAppid }: { host: Host; startAppid?: number
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
+    // Read on open and again around Options, where the update settings live.
+    useEffect(() => {
+        void host
+            .update()
+            .then((found) => alive.current && setUpdate(found))
+            .catch(() => undefined);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [options]);
+
     const counts = useMemo(() => countsOf(rows ?? []), [rows]);
     const shown = useMemo(() => visibleRows(rows ?? [], query, filter), [rows, query, filter]);
     const current = rows?.find((r) => r.appid === selected) ?? shown[0];
@@ -131,6 +142,7 @@ export function JmWindow({ host, startAppid }: { host: Host; startAppid?: number
             <div className="jm-header">
                 <span className="jm-logo" />
                 <span className="jm-grow" />
+                <UpdateButton host={host} update={update} onUpdate={setUpdate} />
                 <TextInput className="jm-search" value={query} onChange={setQuery} placeholder={TEXT.search} />
                 <Button onClick={() => setSources(true)}>{TEXT.sources}</Button>
                 <Button onClick={() => setOptions(true)}>{TEXT.options}</Button>
@@ -211,7 +223,7 @@ export function JmWindow({ host, startAppid }: { host: Host; startAppid?: number
                     </Card>
                 )}
             </div>
-            {options && state && <Options host={host} state={state} onState={setState} onClose={() => setOptions(false)} />}
+            {options && state && <Options host={host} state={state} update={update} onState={setState} onUpdate={setUpdate} onClose={() => setOptions(false)} />}
             {sources && state && <Sources host={host} state={state} onState={setState} onClose={() => setSources(false)} />}
             {adding && (
                 <AddGame

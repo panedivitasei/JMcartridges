@@ -2,7 +2,7 @@
 import { afterPatch } from "@steambrew/client";
 import { dateSeconds, type Info } from "../window/model";
 import { isShortcut, unsigned } from "./library";
-import { resolveAll, resolveOnce, steamRequire } from "./modules";
+import { modulesReady, resolveAll, resolveOnce } from "./modules";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -597,7 +597,7 @@ export function installGameInfo(opts: { all: Record<string, Info>; showByDefault
     let tries = 0;
     const attempt = () => {
         try {
-            if (steamRequire() && patchPanel()) {
+            if (modulesReady() && patchPanel()) {
                 patchPlayBar();
                 patchOverviewChanges();
                 for (const id of infos.keys()) apply(id);
@@ -611,7 +611,7 @@ export function installGameInfo(opts: { all: Record<string, Info>; showByDefault
             report("install", err);
         }
         if (++tries < 10) setTimeout(attempt, 3000);
-        else note(steamRequire() ? "Steam's Game Info panel was not found" : "Steam's modules could not be reached");
+        else note(modulesReady() ? "Steam's Game Info panel was not found" : "Steam's modules could not be reached");
     };
     attempt();
 }

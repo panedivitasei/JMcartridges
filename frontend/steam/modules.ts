@@ -10,7 +10,7 @@ type Chunks = Array<[string[], Record<string, unknown>, ((r: WebpackRequire) => 
 let cached: WebpackRequire | undefined;
 
 /** Steam's module loader, taken by pushing a chunk that asks for it; asked again until Steam has it. */
-export function steamRequire(): WebpackRequire | undefined {
+function steamRequire(): WebpackRequire | undefined {
     if (cached) return cached;
     try {
         const chunks = Reflect.get(globalThis, "webpackChunksteamui") as Chunks | undefined;
@@ -25,10 +25,74 @@ export function steamRequire(): WebpackRequire | undefined {
     return cached;
 }
 
+// An ES module namespace object.
+type ScriptFile = Record<string, unknown>;
+
+// Chunks we imported ourselves, keyed by URL.
+const fetched = new Map<string, ScriptFile>();
+const asked = new Set<string>();
+
+/** Vite builds of Steam have no webpack loader, so re-import the chunks the page already loaded (the browser hands back the cached module, nothing runs twice). */
+function fetchFiles(): void {
+    try {
+        const urls = new Set<string>();
+        document.querySelectorAll<HTMLLinkElement>('link[rel="modulepreload"]').forEach((el) => urls.add(el.href));
+        document.querySelectorAll<HTMLScriptElement>('script[type="module"][src]').forEach((el) => urls.add(el.src));
+        for (const url of urls) {
+            if (asked.has(url) || new URL(url).origin !== location.origin) continue;
+            asked.add(url);
+            void import(/* @vite-ignore */ url).then(
+                (file: ScriptFile) => void fetched.set(url, file),
+                () => undefined,
+            );
+        }
+    } catch {
+        /* keep whatever we already have */
+    }
+}
+
+function scriptFiles(): unknown[] {
+    fetchFiles();
+    // Same registry @steambrew/client uses, read off the global so this file stays import-free.
+    const held = (Reflect.get(globalThis, "MILLENNIUM_API") as { modules?: unknown } | undefined)?.modules;
+    const out = new Set<unknown>(held instanceof Map ? held.values() : []);
+    for (const file of fetched.values()) out.add(file);
+    return [...out];
+}
+
+/** True once there is something to search. */
+export function modulesReady(): boolean {
+    return !!steamRequire() || scriptFiles().length > 0;
+}
+
+function* exportsOf(mod: unknown): Generator<unknown> {
+    if (!mod || (typeof mod !== "object" && typeof mod !== "function")) return;
+    let keys: string[];
+    try {
+        keys = Object.keys(mod as object);
+    } catch {
+        return;
+    }
+    for (const key of keys) {
+        let value: unknown;
+        try {
+            value = (mod as Record<string, unknown>)[key];
+        } catch {
+            /* a getter that throws is not a match */
+            continue;
+        }
+        yield value;
+    }
+}
+
 /** Every export of every module; a module that throws while loading is skipped. */
 export function* allExports(filter?: (source: string) => boolean): Generator<unknown> {
     const req = steamRequire();
-    if (!req) return;
+    if (!req) {
+        // No per-module source text on ESM builds, so the filter can't apply here.
+        for (const file of scriptFiles()) yield* exportsOf(file);
+        return;
+    }
     for (const id of Object.keys(req.m)) {
         let mod: unknown;
         try {
@@ -37,20 +101,7 @@ export function* allExports(filter?: (source: string) => boolean): Generator<unk
         } catch {
             continue;
         }
-        if (!mod || (typeof mod !== "object" && typeof mod !== "function")) continue;
-        let keys: string[];
-        try {
-            keys = Object.keys(mod as object);
-        } catch {
-            continue;
-        }
-        for (const key of keys) {
-            try {
-                yield (mod as Record<string, unknown>)[key];
-            } catch {
-                /* a getter that throws is not a match */
-            }
-        }
+        yield* exportsOf(mod);
     }
 }
 

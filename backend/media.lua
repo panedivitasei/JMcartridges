@@ -173,7 +173,7 @@ function M.sized(appid, sizes)
   for i, item in ipairs(entry.items) do
     local pair = sizes[i]
     local w, h = type(pair) == "table" and tonumber(pair[1]), type(pair) == "table" and tonumber(pair[2])
-    if item.kind ~= "video" and not (item.width and item.height) and w and h and w > 0 and h > 0 and w < 100000 and h < 100000 then
+    if not (item.width and item.height) and w and h and w > 0 and h > 0 and w < 100000 and h < 100000 then
       item.width, item.height = math.floor(w), math.floor(h)
       changed = true
     end

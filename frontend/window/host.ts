@@ -9,6 +9,7 @@ import {
     readRows,
     readSearch,
     readState,
+    readUpdate,
     sameName,
     SLOT_NUMBER,
     steamExt,
@@ -20,6 +21,7 @@ import {
     type Part,
     type SourceId,
     type State,
+    type Update,
 } from "./model.ts";
 
 export interface ArtSlotState {
@@ -83,6 +85,15 @@ export interface Host {
     setShowInfo(on: boolean): Promise<void>;
     /** Whether the games' pages show achievements. */
     setAchievements(on: boolean): Promise<void>;
+    setBestVideo(on: boolean): Promise<void>;
+    /** Reads what the backend already knows, without going to GitHub. */
+    update(): Promise<Update>;
+    /** Asks GitHub, and installs what it finds when automatic updates are on. */
+    checkUpdate(): Promise<Update>;
+    installUpdate(): Promise<Update>;
+    setCheckUpdates(on: boolean): Promise<Update>;
+    setAutoUpdate(on: boolean): Promise<Update>;
+    restartSteam(): void;
     /** How many characters of a description a game's page shows; 0 shows all of it. */
     setDescLimit(limit: number): Promise<void>;
     /** Whether one part of what a source gives is used. */
@@ -148,6 +159,8 @@ export interface HostDeps {
     logo?: { ensure(appid: number): Promise<void>; clear(appid: number): Promise<void> };
     /** The Game Info setting changed: pages opened from now on follow it. */
     showInfoChanged?(on: boolean): void;
+    bestVideoChanged?(on: boolean): void;
+    restart?(): void;
     /** The description limit changed: the pages follow it at once. */
     descLimitChanged?(limit: number): void;
     /** Achievements were switched, or their source was: the pages are brought up to date. */
@@ -505,6 +518,39 @@ export function createHost(deps: HostDeps): Host {
             await deps.call("JmSetSource", { id, on });
             if (id === "retroachievements") deps.achievementsChanged?.();
             else deps.mediaChanged?.();
+        },
+
+        async setBestVideo(on) {
+            await deps.call("JmSetPrefs", { prefs: { best_video: on } });
+            deps.bestVideoChanged?.(on);
+        },
+
+        async update() {
+            return readUpdate(await deps.call("JmUpdate"));
+        },
+
+        async checkUpdate() {
+            const found = readUpdate(await deps.call("JmUpdateCheck"));
+            return found.state === "available" && found.auto ? host.installUpdate() : found;
+        },
+
+        async installUpdate() {
+            return readUpdate(await deps.call("JmUpdateInstall"));
+        },
+
+        // Switching either setting on acts on it right away instead of waiting for the next start.
+        async setCheckUpdates(on) {
+            await deps.call("JmSetPrefs", { prefs: { check_updates: on } });
+            return on ? host.checkUpdate() : host.update();
+        },
+
+        async setAutoUpdate(on) {
+            await deps.call("JmSetPrefs", { prefs: { auto_update: on } });
+            return on ? host.checkUpdate() : host.update();
+        },
+
+        restartSteam() {
+            deps.restart?.();
         },
 
         async setAchievements(on) {

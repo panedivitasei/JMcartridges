@@ -4,7 +4,7 @@ import { definePlugin, IconsModule } from "@steambrew/client";
 import { call } from "./backend";
 import { mainWindow, screenSize, showDialog } from "./steam/dialog";
 import { clearAchievements, hasAchievements, installAchievements, readItems, setAchievements } from "./steam/achievements";
-import { forgetMedia, hasFeed, installCommunity, knows, setMedia, showMedia, sizesKnown, type MediaItem, type Native } from "./steam/community";
+import { forgetMedia, hasFeed, installCommunity, knows, setBestVideo, setMedia, showMedia, sizesKnown, type MediaItem, type Native } from "./steam/community";
 import { SOURCE_ICONS } from "./steam/source-icons";
 import { addSection, installGameInfo, onGameShown, redrawPages, setInfo } from "./steam/game-info";
 import { accountId, clearLogoPosition, ensureLogoPosition, listGames, listSteamGames, steamApps, steamArt } from "./steam/library";
@@ -49,6 +49,8 @@ const host = createHost({
         setInfo(appid, info);
     },
     showInfoChanged: (on) => void (showInfo = on),
+    bestVideoChanged: setBestVideo,
+    restart: () => (window as unknown as { SteamClient?: { User?: { StartRestart?(force: boolean): void } } }).SteamClient?.User?.StartRestart?.(false),
     descLimitChanged: (limit) => {
         descLimit = limit;
         redrawPages();
@@ -64,6 +66,8 @@ const host = createHost({
 
 let showInfo = true;
 let descLimit = 360;
+
+const UPDATE_DELAY_MS = 30_000;
 
 /** Steam Cartridges hooks the same parts of Steam: while it runs, the games' pages are left to it. */
 function otherPluginRuns(): boolean {
@@ -216,11 +220,14 @@ async function init(): Promise<void> {
     const state = await host.state().catch(() => undefined);
     showInfo = state?.prefs.showInfo !== false;
     descLimit = state?.prefs.descLimit ?? 360;
+    setBestVideo(state?.prefs.bestVideo !== false);
     await startGameInfo();
     await startCommunity().catch((err) => log(`community: ${String((err as Error)?.message ?? err).slice(0, 120)}`));
     await startAchievements().catch((err) => log(`achievements: ${String((err as Error)?.message ?? err).slice(0, 120)}`));
     startPropertiesPage();
     openWhenNew();
+    // Held back so the release check never queues ahead of the calls a game page is waiting on.
+    setTimeout(() => void host.checkUpdate().catch(() => undefined), UPDATE_DELAY_MS);
 }
 
 export default definePlugin(() => {

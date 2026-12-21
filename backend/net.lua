@@ -57,11 +57,11 @@ local function http()
 end
 
 -- GET: { status, body } or nil, reason.
-function M.get(source, url, headers)
+function M.get(source, url, headers, timeout)
   if is_paused(source) then return nil, "paused" end
   local h = http()
   if not h or type(h.get) ~= "function" then return nil, "no http" end
-  local ok, res = pcall(h.get, url, { headers = headers or {}, timeout = M.TIMEOUT })
+  local ok, res = pcall(h.get, url, { headers = headers or {}, timeout = timeout or M.TIMEOUT })
   if not ok or type(res) ~= "table" then
     record(source, "GET", url, nil, res)
     return nil, "not-reached"

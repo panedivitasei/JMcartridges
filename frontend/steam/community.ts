@@ -1,5 +1,5 @@
 // Shows a matched game's trailers, artwork and screenshots in Steam's own Community section, as Steam's own cards.
-import { createElement, type ComponentType } from "react";
+import { createElement, useState, type ComponentType } from "react";
 import { afterPatch, callOriginal, replacePatch } from "@steambrew/client";
 import { watchElements } from "./jsx";
 import { isShortcut, unsigned } from "./library";
@@ -71,45 +71,74 @@ const items = new Map<number, MediaItem[]>();
 const feeds = new Map<number, FeedItem[]>();
 /** The picture a viewer of ours shows, by its link: which source it is from. */
 const viewers = new Map<string, string>();
+const trailers = new Set<string>();
 
 export function isOurFileId(id: unknown): boolean {
     return typeof id === "string" && id.length === 15 && Number(id) >= ID_BASE;
 }
 
-/** A picture's size from the picture itself, at the width Steam lays a large card out by. */
-function measure(url: string): Promise<{ width: number; height: number }> {
+type Size = { width: number; height: number };
+
+function load(url: string): Promise<Size | undefined> {
     return new Promise((resolve) => {
         try {
             const img = new Image();
-            const timer = setTimeout(() => resolve(DEFAULT_SIZE), 5000);
+            const timer = setTimeout(() => resolve(undefined), 5000);
             img.onload = () => {
                 clearTimeout(timer);
-                resolve(img.naturalWidth > 0 && img.naturalHeight > 0 ? { width: 1920, height: Math.round((1920 * img.naturalHeight) / img.naturalWidth) } : DEFAULT_SIZE);
+                resolve(img.naturalWidth > 0 && img.naturalHeight > 0 ? { width: img.naturalWidth, height: img.naturalHeight } : undefined);
             };
             img.onerror = () => {
                 clearTimeout(timer);
-                resolve(DEFAULT_SIZE);
+                resolve(undefined);
             };
             img.src = url;
         } catch {
-            resolve(DEFAULT_SIZE);
+            resolve(undefined);
         }
     });
 }
 
+/** A picture's size from the picture itself, at the width Steam lays a large card out by. */
+async function measure(url: string): Promise<Size> {
+    const size = await load(url);
+    return size ? { width: 1920, height: Math.round((1920 * size.height) / size.width) } : DEFAULT_SIZE;
+}
+
+// YouTube thumbnail variants, largest first (only hqdefault is guaranteed to exist).
+const STILLS = [
+    { name: "maxresdefault", width: 1280, height: 720 },
+    { name: "sddefault", width: 640, height: 480 },
+    { name: "hqdefault", width: 480, height: 360 },
+] as const;
+
+function stillUrl(youtube: string, name: string): string {
+    return `https://img.youtube.com/vi/${youtube}/${name}.jpg`;
+}
+
+/** Returns the largest thumbnail YouTube has for a video. */
+async function bestStill(youtube: string): Promise<Size | undefined> {
+    for (const still of STILLS) {
+        // A missing variant still fires onload with a 120px placeholder, hence the width check.
+        const got = await load(stillUrl(youtube, still.name));
+        if (got && got.width >= still.width) return { width: still.width, height: still.height };
+    }
+    return undefined;
+}
+
 /** Is every picture's size known, so the cards can be made without loading anything. */
 export function sizesKnown(list: readonly MediaItem[]): boolean {
-    return list.every((item) => item.kind === "video" || (!!item.width && !!item.height));
+    return list.every((item) => !!item.width && !!item.height);
 }
 
 /** A game's items as Steam's feed items; Steam lays a picture out by its size, so the ones without a size are measured first, all together. */
 export async function toFeed(appid: number, list: MediaItem[]): Promise<{ feed: FeedItem[]; measured: boolean }> {
-    const lacking = list.filter((item) => item.kind !== "video" && item.url && !(item.width && item.height));
+    const lacking = list.filter((item) => (item.kind === "video" ? item.youtube : item.url) && !(item.width && item.height));
     await Promise.all(
         lacking.map(async (item) => {
-            const size = await measure(item.thumb ?? item.url!);
-            item.width = size.width;
-            item.height = size.height;
+            const size = item.kind === "video" ? await bestStill(item.youtube!) : await measure(item.thumb ?? item.url!);
+            item.width = size?.width;
+            item.height = size?.height;
         }),
     );
     const feed: FeedItem[] = [];
@@ -117,7 +146,7 @@ export async function toFeed(appid: number, list: MediaItem[]): Promise<{ feed: 
         if (index >= MAX_ITEMS) break;
         const video = item.kind === "video";
         if (video ? !item.youtube : !item.url) continue;
-        const preview = video ? `https://img.youtube.com/vi/${item.youtube}/hqdefault.jpg` : (item.thumb ?? item.url!);
+        const preview = video ? stillUrl(item.youtube!, (STILLS.find((s) => s.width === item.width) ?? STILLS[2]).name) : (item.thumb ?? item.url!);
         const account = ACCOUNTS[item.source];
         feed.push({
             published_file_id: String(ID_BASE + appid * MAX_ITEMS + index),
@@ -198,7 +227,10 @@ export function knows(appid: number): boolean {
 export function setMedia(appid: number, list: readonly MediaItem[] | undefined, native?: Native): void {
     const id = unsigned(appid);
     const fed = feeding(appid);
-    for (const card of feeds.get(id) ?? []) viewers.delete(card.full_image_url);
+    for (const card of feeds.get(id) ?? []) {
+        viewers.delete(card.full_image_url);
+        if (card.youtube_video_id) trailers.delete(card.youtube_video_id);
+    }
     feeds.delete(id);
     if (list) items.set(id, [...list]);
     else items.delete(id);
@@ -287,6 +319,7 @@ export async function showMedia(appid: number): Promise<void> {
         if (items.get(id) !== list) return;
         feeds.set(id, feed);
         for (const card of feed) if (card.type !== FILE_TYPE.video) viewers.set(card.full_image_url, list[Number(card.published_file_id) % MAX_ITEMS]?.source ?? "");
+        for (const card of feed) if (card.youtube_video_id) trailers.add(card.youtube_video_id);
         note(`community: ${feed.length} card(s) for ${id}`);
         if (measured) sized(id, list.map((item) => [item.width ?? 0, item.height ?? 0]));
         if (feed.length > 0) changed();
@@ -411,6 +444,7 @@ function patchLoader(section: any): void {
         try {
             if (this.m_loader) this.m_loader.__jm_section = this;
             sections.add(new WeakRef(this));
+            addStyle(this.m_elInnerContainer);
         } catch (err) {
             report("community mount", err);
         }
@@ -437,6 +471,7 @@ function patchLoader(section: any): void {
                     this.forceUpdate?.();
                 }
                 if (this.m_loader) this.m_loader.__jm_section = this;
+                addStyle(this.m_elInnerContainer);
             } catch (err) {
                 report("community loader swap", err);
             }
@@ -508,6 +543,48 @@ function wrapped(type: object, make: (type: any) => ComponentType<any>): Compone
     return w;
 }
 
+let bestVideo = true;
+
+export function setBestVideo(on: boolean): void {
+    bestVideo = on;
+}
+
+const TRAILER_CLASS = "jm-trailer";
+// Unpositioning the 16:9 wrapper lets the thumbnail fill the card when its row is taller than 16:9.
+const TRAILER_CSS = `.${TRAILER_CLASS}{position:static!important}.${TRAILER_CLASS}.jm-bars>div{background-size:auto 133.34%!important;background-position:center!important}`;
+
+function addStyle(el: HTMLElement | undefined): void {
+    const doc = el?.ownerDocument;
+    if (!doc?.head || doc.getElementById(TRAILER_CLASS)) return;
+    const style = doc.createElement("style");
+    style.id = TRAILER_CLASS;
+    style.textContent = TRAILER_CSS;
+    doc.head.appendChild(style);
+}
+
+const CENTERED = { position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", background: "#000" } as const;
+
+/** YouTube ignores setPlaybackQuality and picks the stream from the player's size, so render it screen-sized and scale it down to the card. */
+function scaledPlayer(Player: any): ComponentType<any> {
+    return (q) => {
+        const [view, setView] = useState<Window | null>(null);
+        const w = Number(q.width);
+        const h = Number(q.height);
+        if (!(w > 0 && h > 0)) return createElement(Player, q);
+        const grow = bestVideo && view ? Math.max(1, Math.min(view.screen.width / w, view.screen.height / h)) : 1;
+        const big = { width: Math.round(w * grow), height: Math.round(h * grow) };
+        const pin = (el: HTMLElement | null) => {
+            if (el) setView(el.ownerDocument.defaultView);
+        };
+        return createElement(
+            "div",
+            { ref: pin, style: CENTERED },
+            // Don't mount until we know the window, or the player starts card-sized and YouTube opens on a low stream.
+            view && createElement("div", { style: { width: w, height: h, flex: "none", overflow: "hidden" } }, createElement("div", { style: { ...big, transformOrigin: "0 0", transform: grow > 1 ? `scale(${w / big.width})` : undefined } }, createElement(Player, { ...q, ...big }))),
+        );
+    };
+}
+
 /** Our cards and their viewer are Steam's own parts, with what only makes sense for a file of Valve's taken off; every test is a few property reads. */
 function replaceCardParts(type: unknown, props: unknown): unknown {
     const p = props as Record<string, any> | null | undefined;
@@ -532,6 +609,11 @@ function replaceCardParts(type: unknown, props: unknown): unknown {
             if (!isOurFileId(p.card?.item?.published_file_id)) return undefined;
             return "showVotingControls" in p || "onReported" in p ? Nothing : undefined;
         }
+        if (typeof p.strVideoID === "string" && trailers.has(p.strVideoID)) {
+            // sddefault and hqdefault are letterboxed 4:3, so flag them and let the CSS zoom past the bars
+            return wrapped(type as object, (T) => (q) => createElement(T, { ...q, wrapperClassName: String(q.strPreviewURL).includes("/maxresdefault.") ? TRAILER_CLASS : `${TRAILER_CLASS} jm-bars` }));
+        }
+        if (typeof p.video === "string" && "showFullscreenBtn" in p && trailers.has(p.video)) return wrapped(type as object, scaledPlayer);
         // The card's gamepad menu holds Report only.
         if (typeof p.onMenuButton === "function" && isOurFileId(p["data-id"])) return wrapped(type as object, (T) => (q) => createElement(T, { ...q, onMenuButton: undefined, onMenuActionDescription: undefined }));
         // The author's avatar would open the profile of an account that does not exist.

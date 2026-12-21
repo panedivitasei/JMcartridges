@@ -4,7 +4,7 @@
 if jit and jit.off then jit.off() end
 
 -- Changed with every build that is handed out.
-local BUILD = "0.1.1"
+local BUILD = "0.1.2"
 
 local millennium = require("millennium")
 local log = require("log")
@@ -12,6 +12,8 @@ local paths = require("paths")
 
 -- Millennium calls a global function per method name.
 for name, fn in pairs(require("rpc")) do _G[name] = fn end
+
+require("update").set_build(BUILD)
 
 -- No file is read here: an error inside a C function while the host loads the backend takes the host down, even under pcall.
 local function on_load()
