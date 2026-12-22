@@ -1,8 +1,9 @@
 // Shows a matched game's trailers, artwork and screenshots in Steam's own Community section, as Steam's own cards.
-import { createElement, useState, type ComponentType } from "react";
+import { createElement, useEffect, useRef, useState, type ComponentType, type CSSProperties } from "react";
 import { afterPatch, callOriginal, replacePatch } from "@steambrew/client";
+import { mainWindow, showDialog } from "./dialog";
 import { watchElements } from "./jsx";
-import { isShortcut, unsigned } from "./library";
+import { isShortcut, listGames, listSteamGames, unsigned } from "./library";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -71,7 +72,8 @@ const items = new Map<number, MediaItem[]>();
 const feeds = new Map<number, FeedItem[]>();
 /** The picture a viewer of ours shows, by its link: which source it is from. */
 const viewers = new Map<string, string>();
-const trailers = new Set<string>();
+/** Which game each trailer on a page belongs to. */
+const trailers = new Map<string, number>();
 
 export function isOurFileId(id: unknown): boolean {
     return typeof id === "string" && id.length === 15 && Number(id) >= ID_BASE;
@@ -319,7 +321,7 @@ export async function showMedia(appid: number): Promise<void> {
         if (items.get(id) !== list) return;
         feeds.set(id, feed);
         for (const card of feed) if (card.type !== FILE_TYPE.video) viewers.set(card.full_image_url, list[Number(card.published_file_id) % MAX_ITEMS]?.source ?? "");
-        for (const card of feed) if (card.youtube_video_id) trailers.add(card.youtube_video_id);
+        for (const card of feed) if (card.youtube_video_id) trailers.set(card.youtube_video_id, id);
         note(`community: ${feed.length} card(s) for ${id}`);
         if (measured) sized(id, list.map((item) => [item.width ?? 0, item.height ?? 0]));
         if (feed.length > 0) changed();
@@ -562,27 +564,83 @@ function addStyle(el: HTMLElement | undefined): void {
     doc.head.appendChild(style);
 }
 
+const WINDOW_CLASS = "jm-trailer-window";
 const CENTERED = { position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", background: "#000" } as const;
 
 /** YouTube ignores setPlaybackQuality and picks the stream from the player's size, so render it screen-sized and scale it down to the card. */
 function scaledPlayer(Player: any): ComponentType<any> {
     return (q) => {
-        const [view, setView] = useState<Window | null>(null);
+        const [host, setHost] = useState<HTMLElement | null>(null);
         const w = Number(q.width);
         const h = Number(q.height);
         if (!(w > 0 && h > 0)) return createElement(Player, q);
-        const grow = bestVideo && view ? Math.max(1, Math.min(view.screen.width / w, view.screen.height / h)) : 1;
+        const view = host?.ownerDocument.defaultView;
+        // A trailer's own window is large enough already, and scaling there leaves a hairline across the picture.
+        const grow = bestVideo && view && !host.closest(`.${WINDOW_CLASS}`) ? Math.max(1, Math.min(view.screen.width / w, view.screen.height / h)) : 1;
         const big = { width: Math.round(w * grow), height: Math.round(h * grow) };
-        const pin = (el: HTMLElement | null) => {
-            if (el) setView(el.ownerDocument.defaultView);
-        };
         return createElement(
             "div",
-            { ref: pin, style: CENTERED },
+            { ref: setHost, style: CENTERED },
             // Don't mount until we know the window, or the player starts card-sized and YouTube opens on a low stream.
             view && createElement("div", { style: { width: w, height: h, flex: "none", overflow: "hidden" } }, createElement("div", { style: { ...big, transformOrigin: "0 0", transform: grow > 1 ? `scale(${w / big.width})` : undefined } }, createElement(Player, { ...q, ...big }))),
         );
     };
+}
+
+/** Share of the screen a trailer's window takes, the same as Steam's picture viewer. */
+const TRAILER_SCALE = 0.8;
+/** Height of the strip Steam's close button sits in. */
+const CLOSE_STRIP = 32;
+
+/** Plays a trailer in a window of its own with the player Steam's card uses. */
+function TrailerWindow({ Card, video, preview }: { Card: any; video: string; preview: string }) {
+    const card = useRef<any>(null);
+    const box = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        const view = box.current?.ownerDocument.defaultView;
+        // Steam measures the player once, so a resized window has to ask for another render.
+        const fit = () => card.current?.forceUpdate();
+        card.current?.PlayVideo();
+        view?.addEventListener("resize", fit);
+        return () => view?.removeEventListener("resize", fit);
+    }, []);
+    return createElement(
+        "div",
+        { ref: box, className: WINDOW_CLASS, style: { width: "100%", height: "100vh", boxSizing: "border-box", paddingTop: CLOSE_STRIP, display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden", background: "#000" } },
+        // Steam's drag strip reaches further down than its close button, so the player goes above it.
+        createElement("div", { style: { width: `min(100%, calc((100vh - ${CLOSE_STRIP}px) * 16 / 9))`, position: "relative", zIndex: 3, WebkitAppRegion: "no-drag" } as CSSProperties }, createElement(Card, { ref: card, strVideoID: video, strPreviewURL: preview })),
+    );
+}
+
+function openTrailer(Card: any, video: string, preview: string, from: Window): void {
+    const appid = trailers.get(video);
+    const game = [...listGames(), ...listSteamGames()].find((g) => unsigned(g.appid) === appid);
+    const width = Math.round(Math.min(from.screen.availWidth, (from.screen.availHeight * 16) / 9) * TRAILER_SCALE);
+    showDialog(createElement(TrailerWindow, { Card, video, preview }), { title: game?.name ?? "Steam", width, height: Math.round((width * 9) / 16) + CLOSE_STRIP, parent: from });
+}
+
+/** Steam's video card, except that a click opens the trailer's window. */
+function trailerCard(Card: any): ComponentType<any> {
+    if (typeof Card.prototype?.PlayVideo !== "function") return Card;
+    return class extends Card {
+        constructor(props: any) {
+            super(props);
+            const inCard = () => Reflect.get(Card.prototype, "PlayVideo", this).call(this);
+            const play = () => {
+                const from = mainWindow();
+                // Big Picture has no room for a second window.
+                if (!from) return inCard();
+                try {
+                    openTrailer(Card, this.props.strVideoID, this.props.strPreviewURL, from);
+                } catch (err) {
+                    report("community trailer window", err);
+                    inCard();
+                }
+            };
+            // Reading Steam's own handler first would lock it on the instance.
+            Object.defineProperty(this, "PlayVideo", { value: play });
+        }
+    } as unknown as ComponentType<any>;
 }
 
 /** Our cards and their viewer are Steam's own parts, with what only makes sense for a file of Valve's taken off; every test is a few property reads. */
@@ -611,7 +669,10 @@ function replaceCardParts(type: unknown, props: unknown): unknown {
         }
         if (typeof p.strVideoID === "string" && trailers.has(p.strVideoID)) {
             // sddefault and hqdefault are letterboxed 4:3, so flag them and let the CSS zoom past the bars
-            return wrapped(type as object, (T) => (q) => createElement(T, { ...q, wrapperClassName: String(q.strPreviewURL).includes("/maxresdefault.") ? TRAILER_CLASS : `${TRAILER_CLASS} jm-bars` }));
+            return wrapped(type as object, (T) => {
+                const Card = trailerCard(T);
+                return (q) => createElement(Card, { ...q, wrapperClassName: String(q.strPreviewURL).includes("/maxresdefault.") ? TRAILER_CLASS : `${TRAILER_CLASS} jm-bars` });
+            });
         }
         if (typeof p.video === "string" && "showFullscreenBtn" in p && trailers.has(p.video)) return wrapped(type as object, scaledPlayer);
         // The card's gamepad menu holds Report only.
